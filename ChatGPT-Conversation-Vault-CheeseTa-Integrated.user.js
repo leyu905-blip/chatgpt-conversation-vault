@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Vault - CheeseTa Integrated
 // @namespace    https://chatgpt.com/
-// @version      2026.05.13.6
+// @version      2026.05.13.7
 // @description  ChatGPT local conversation vault: auto/manual save, JSON/Markdown/HTML/ZIP export, import, project snapshots, search, and continuation context.
 // @author       CheeseTa
 // @match        https://chatgpt.com/*
@@ -55,6 +55,7 @@
     tokenFail: '无法获取 Access Token。请刷新页面，或打开任意一个对话后再试。',
     noCurrent: '当前页面没有检测到对话 ID。',
     noRecords: '本地档案库还没有记录。',
+    clearLocal: '清空',
   };
 
   const ICONS = {
@@ -234,6 +235,8 @@
         .status { min-height: 20px !important; margin: 9px 0 0 !important; color: #475569 !important; font-size: 12px !important; line-height: 1.45 !important; padding: 8px 10px !important; border: 1px solid #e5e7eb !important; border-radius: 8px !important; background: #fff !important; }
         .section-title { margin: 2px 0 9px !important; color: #334155 !important; font-size: 12px !important; font-weight: 780 !important; display: flex !important; align-items: center !important; justify-content: space-between !important; }
         .section-title span { color: #64748b !important; font-weight: 650 !important; }
+        .clear-btn { border: 1px solid #fecdd3 !important; border-radius: 7px !important; background: #fff1f2 !important; color: #be123c !important; padding: 4px 8px !important; cursor: pointer !important; font-size: 11px !important; font-weight: 740 !important; }
+        .clear-btn:hover { background: #ffe4e6 !important; border-color: #fda4af !important; }
         .list { display: flex !important; flex-direction: column !important; gap: 8px !important; }
         .card { border: 1px solid #e5e7eb !important; border-radius: 10px !important; padding: 11px !important; background: #fff !important; box-shadow: 0 1px 2px rgba(15,23,42,.04) !important; }
         .card-title { font-size: 13px !important; font-weight: 780 !important; color: #111827 !important; line-height: 1.35 !important; margin-bottom: 5px !important; word-break: break-word !important; }
@@ -297,7 +300,7 @@
           </div>
           <input class="file-input" data-action="file-input" type="file" multiple accept=".json,.md,.markdown,.html,.htm,.zip">
           <div class="surface">
-            <div class="section-title">本地历史 <span>最多显示 100 条</span></div>
+            <div class="section-title">本地历史 <span>最多保留最新 100 条</span><button class="clear-btn" data-action="clear-local" type="button">${TXT.clearLocal}</button></div>
             <div class="list" data-role="history-list"></div>
           </div>
         </div>
@@ -360,6 +363,7 @@
       if (action === 'download-md') await downloadStoredConversation(actionEl.dataset.id, 'md');
       if (action === 'download-html') await downloadStoredConversation(actionEl.dataset.id, 'html');
       if (action === 'delete-local') await deleteStoredConversation(actionEl.dataset.id);
+      if (action === 'clear-local') await clearLocalVault();
     } catch (error) {
       console.error(`[${APP.name}] action failed`, error);
       setButtonState('error', TXT.failed, 0);
@@ -547,6 +551,7 @@
       messageCount: conversation.messages ? conversation.messages.length : conversation.messageCount || 0,
     };
     await dbPut('conversations', merged);
+    await pruneLocalHistory(100);
     if (merged.projectId) {
       await dbPut('projects', {
         id: merged.projectId,
@@ -968,8 +973,51 @@
   async function deleteStoredConversation(id) {
     if (!confirm('确定要删除这条本地档案吗？不会影响 ChatGPT 官方历史。')) return;
     await dbDelete('conversations', id);
+    await cleanupOrphanProjects();
     setStatus('已删除本地记录');
     await renderHistoryList();
+  }
+
+  async function clearLocalVault() {
+    if (!confirm('确定要清空本地历史吗？这只会删除浏览器本地档案，不会影响 ChatGPT 官方历史。')) return;
+    const stores = ['conversations', 'projects', 'imports'];
+    for (const storeName of stores) {
+      const items = await dbGetAll(storeName);
+      for (const item of items) {
+        await dbDelete(storeName, item.id || item.key);
+      }
+    }
+    state.saveStateById.clear();
+    setStatus('本地历史已清空');
+    await renderHistoryList();
+  }
+
+  async function pruneLocalHistory(maxCount) {
+    const limit = Number(maxCount) || 100;
+    const conversations = await dbGetAll('conversations');
+    if (conversations.length <= limit) return;
+    const sorted = conversations.sort((a, b) => getConversationTime(b) - getConversationTime(a));
+    const stale = sorted.slice(limit);
+    for (const item of stale) {
+      await dbDelete('conversations', item.id);
+      state.saveStateById.delete(item.id);
+    }
+    await cleanupOrphanProjects();
+  }
+
+  async function cleanupOrphanProjects() {
+    const conversations = await dbGetAll('conversations');
+    const usedProjectIds = new Set(conversations.map(item => item.projectId).filter(Boolean));
+    const projects = await dbGetAll('projects');
+    for (const project of projects) {
+      if (!usedProjectIds.has(project.id)) await dbDelete('projects', project.id);
+    }
+  }
+
+  function getConversationTime(item) {
+    const raw = item && (item.updatedAt || item.savedAt || item.createdAt);
+    const time = raw ? Date.parse(raw) : 0;
+    return Number.isFinite(time) ? time : 0;
   }
 
   async function copyContinuationContext(id) {
