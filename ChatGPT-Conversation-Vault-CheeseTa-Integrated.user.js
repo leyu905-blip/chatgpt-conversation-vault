@@ -1,12 +1,15 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Vault - CheeseTa Integrated
 // @namespace    https://chatgpt.com/
-// @version      2026.05.13.7
+// @version      2026.05.13.8
 // @description  ChatGPT local conversation vault: auto/manual save, JSON/Markdown/HTML/ZIP export, import, project snapshots, search, and continuation context.
 // @author       CheeseTa
 // @match        https://chatgpt.com/*
 // @match        https://chat.openai.com/*
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
 // @license      MIT
 // @run-at       document-start
 // ==/UserScript==
@@ -20,6 +23,7 @@
     updatedAt: '2026-05-13',
     dbName: 'ct_chatgpt_conversation_vault',
     dbVersion: 1,
+    storagePrefix: 'ctVault:',
     rootId: 'ct-vault-root',
     buttonId: 'ct-vault-button',
     panelId: 'ct-vault-panel',
@@ -468,6 +472,7 @@
 
   async function initStorage() {
     state.db = await openDB();
+    await migrateIndexedDbToScriptStorage();
   }
 
   function openDB() {
@@ -500,7 +505,10 @@
     return state.db.transaction(storeName, mode).objectStore(storeName);
   }
 
-  function dbGet(storeName, key) {
+  async function dbGet(storeName, key) {
+    if (hasScriptStorage()) {
+      return GM_getValue(storageKey(storeName, key), null);
+    }
     return new Promise((resolve, reject) => {
       const request = txStore(storeName).get(key);
       request.onsuccess = () => resolve(request.result || null);
@@ -508,7 +516,14 @@
     });
   }
 
-  function dbGetAll(storeName) {
+  async function dbGetAll(storeName) {
+    if (hasScriptStorage()) {
+      const prefix = storagePrefix(storeName);
+      return GM_listValues()
+        .filter(key => key.startsWith(prefix))
+        .map(key => GM_getValue(key, null))
+        .filter(Boolean);
+    }
     return new Promise((resolve, reject) => {
       const request = txStore(storeName).getAll();
       request.onsuccess = () => resolve(request.result || []);
@@ -516,7 +531,13 @@
     });
   }
 
-  function dbPut(storeName, value) {
+  async function dbPut(storeName, value) {
+    if (hasScriptStorage()) {
+      const key = value.key || value.id;
+      if (!key) throw new Error(`Missing key for ${storeName}`);
+      GM_setValue(storageKey(storeName, key), value);
+      return value;
+    }
     return new Promise((resolve, reject) => {
       const request = txStore(storeName, 'readwrite').put(value);
       request.onsuccess = () => resolve(value);
@@ -524,12 +545,56 @@
     });
   }
 
-  function dbDelete(storeName, key) {
+  async function dbDelete(storeName, key) {
+    if (hasScriptStorage()) {
+      GM_deleteValue(storageKey(storeName, key));
+      return;
+    }
     return new Promise((resolve, reject) => {
       const request = txStore(storeName, 'readwrite').delete(key);
       request.onsuccess = () => resolve();
       request.onerror = () => reject(request.error);
     });
+  }
+
+  function hasScriptStorage() {
+    return typeof GM_getValue === 'function' &&
+      typeof GM_setValue === 'function' &&
+      typeof GM_deleteValue === 'function' &&
+      typeof GM_listValues === 'function';
+  }
+
+  function storagePrefix(storeName) {
+    return `${APP.storagePrefix}${storeName}:`;
+  }
+
+  function storageKey(storeName, key) {
+    return `${storagePrefix(storeName)}${String(key)}`;
+  }
+
+  async function migrateIndexedDbToScriptStorage() {
+    if (!hasScriptStorage() || !state.db) return;
+    const marker = `${APP.storagePrefix}migration:indexeddb:v1`;
+    if (GM_getValue(marker, false)) return;
+    for (const storeName of ['settings', 'projects', 'conversations', 'imports']) {
+      let items = [];
+      try {
+        items = await new Promise((resolve, reject) => {
+          const request = txStore(storeName).getAll();
+          request.onsuccess = () => resolve(request.result || []);
+          request.onerror = () => reject(request.error);
+        });
+      } catch (_) {
+        items = [];
+      }
+      for (const item of items) {
+        const key = item && (item.key || item.id);
+        if (key && GM_getValue(storageKey(storeName, key), null) == null) {
+          GM_setValue(storageKey(storeName, key), item);
+        }
+      }
+    }
+    GM_setValue(marker, true);
   }
 
   async function loadSettings() {

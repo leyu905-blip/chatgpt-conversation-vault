@@ -308,6 +308,7 @@ function asyncRequest(result) {
 
 const document = new FakeDocument();
 const timers = [];
+const gmStore = new Map();
 
 const context = {
   console,
@@ -388,6 +389,18 @@ const context = {
       };
     }
     return { ok: true, json: async () => ({ items: [] }) };
+  },
+  GM_getValue(key, defaultValue) {
+    return gmStore.has(key) ? gmStore.get(key) : defaultValue;
+  },
+  GM_setValue(key, value) {
+    gmStore.set(key, value);
+  },
+  GM_deleteValue(key) {
+    gmStore.delete(key);
+  },
+  GM_listValues() {
+    return Array.from(gmStore.keys());
   },
   __alerts: [],
   __clipboard: '',

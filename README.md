@@ -5,7 +5,7 @@
 ## 当前版本能力
 
 - 自动保存当前打开的 ChatGPT 对话
-- 手动保存当前对话到浏览器 IndexedDB
+- 手动保存当前对话到 Tampermonkey 脚本存储
 - 从 ChatGPT 后端接口备份根目录对话、归档对话、项目内对话
 - 导出 JSON / Markdown / HTML / ZIP
 - 导入 JSON / Markdown / HTML / ZIP
@@ -32,7 +32,7 @@
 
 ### 手动保存
 
-打开任意 ChatGPT 对话后，点击“档案馆”里的“保存当前”。这会读取当前对话的完整后端 JSON，然后写入本地 IndexedDB。
+打开任意 ChatGPT 对话后，点击“档案馆”里的“保存当前”。这会读取当前对话的完整后端 JSON，然后写入 Tampermonkey 脚本存储。
 
 ### 备份官方历史
 
@@ -76,14 +76,16 @@ JSON 会尽量还原成结构化对话。Markdown 和 HTML 会作为文档型档
 
 ## 数据存储
 
-本地数据保存在浏览器 IndexedDB：
+本地数据优先保存在 Tampermonkey 的脚本存储中，不跟随 ChatGPT 登录状态清空。旧版本 IndexedDB 数据会在新版首次运行时自动迁移一次。
+
+存储内容包括：
 
 - `settings`
 - `projects`
 - `conversations`
 - `imports`
 
-清理浏览器站点数据可能会删除这些记录。重要数据建议定期使用“导出本地库”生成 ZIP 备份。
+退出 ChatGPT 账号不会删除这些记录。卸载脚本、清理 Tampermonkey 数据、重置浏览器配置，或点击脚本里的“清空”会删除本地记录。重要数据建议定期使用“导出本地库”生成 ZIP 备份。
 
 ## 文件
 
