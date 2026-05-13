@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Vault - CheeseTa Integrated
 // @namespace    https://chatgpt.com/
-// @version      2026.05.13.9
+// @version      2026.05.13.10
 // @description  ChatGPT local conversation vault: auto/manual save, JSON/Markdown/HTML/ZIP export, import, project snapshots, search, and continuation context.
 // @author       CheeseTa
 // @match        https://chatgpt.com/*
@@ -39,7 +39,7 @@
   const TXT = {
     button: '档案馆',
     title: 'ChatGPT 本地档案馆',
-    subtitle: 'CheeseTa Vault · 本地优先',
+    subtitle: 'By CheeseTa',
     saveCurrent: '保存当前',
     exportCurrent: '导出当前',
     backupRemote: '备份官方历史',
@@ -64,6 +64,7 @@
 
   const ICONS = {
     download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a1 1 0 0 1 1 1v8.59l2.3-2.3a1 1 0 1 1 1.4 1.42l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.42l2.3 2.3V4a1 1 0 0 1 1-1z"></path><path d="M5 17a1 1 0 0 1 1 1v1h12v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z"></path></svg>',
+    wechat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.3 5C5.8 5 3 7.2 3 10c0 1.6.9 3 2.4 3.9l-.6 1.8 2.1-1.1c.7.2 1.5.4 2.4.4 3.5 0 6.3-2.2 6.3-5S12.8 5 9.3 5zm-2.1 3.8a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6zm4.1 0a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6z"></path><path d="M21 13.1c0-2.5-2.5-4.5-5.5-4.7.3.6.4 1.1.4 1.8 0 3.1-3 5.6-6.8 5.6h-.6c1 1.1 2.7 1.8 4.6 1.8.7 0 1.4-.1 2-.3l1.8.9-.5-1.5c1.4-.8 2.6-2.1 2.6-3.6zm-7.3-1a.7.7 0 1 1 0-1.4.7.7 0 0 1 0 1.4zm3.7 0a.7.7 0 1 1 0-1.4.7.7 0 0 1 0 1.4z"></path></svg>',
     spinner: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" fill="none" opacity="0.25"></circle><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"></path></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.2l-3.5-3.5L4 14.2 9 19l11-11-1.5-1.5z"></path></svg>',
     error: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 21h22L12 2 1 21zm12-3h-2v2h2v-2zm0-8h-2v6h2v-6z"></path></svg>',
@@ -219,6 +220,9 @@
         .mark svg { width: 20px !important; height: 20px !important; fill: currentColor !important; }
         .head h2 { margin: 0 0 5px !important; font-size: 17px !important; line-height: 1.25 !important; font-weight: 780 !important; color: #fff !important; letter-spacing: 0 !important; }
         .head p { margin: 0 !important; color: rgba(255,255,255,.78) !important; font-size: 12px !important; line-height: 1.45 !important; }
+        .subline { display: flex !important; align-items: center !important; gap: 8px !important; flex-wrap: wrap !important; color: rgba(255,255,255,.80) !important; font-size: 12px !important; line-height: 1.45 !important; }
+        .wechat-mini { width: 14px !important; height: 14px !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; color: #86efac !important; }
+        .wechat-mini svg { width: 14px !important; height: 14px !important; fill: currentColor !important; }
         .x { width: 30px !important; height: 30px !important; border-radius: 10px !important; border: 1px solid rgba(255,255,255,.24) !important; background: rgba(255,255,255,.12) !important; color: #fff !important; cursor: pointer !important; font-size: 18px !important; line-height: 1 !important; flex: 0 0 auto !important; }
         .body { padding: 14px !important; overflow: auto !important; flex: 1 !important; background: #f8fafc !important; }
         .surface { background: #fff !important; border: 1px solid #e5e7eb !important; border-radius: 12px !important; padding: 12px !important; margin-bottom: 10px !important; }
@@ -266,7 +270,7 @@
             <span class="mark">${ICONS.download}</span>
             <div>
               <h2>${TXT.title}</h2>
-              <p>${TXT.subtitle}</p>
+              <p class="subline"><span>${TXT.subtitle}</span><span class="wechat-mini">${ICONS.wechat}</span><span>反馈</span><span>Leyu377</span></p>
             </div>
           </div>
           <button class="x" data-action="close" type="button" title="关闭">&times;</button>
