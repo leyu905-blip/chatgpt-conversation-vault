@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Vault - CheeseTa Integrated
 // @namespace    https://chatgpt.com/
-// @version      2026.05.13.8
+// @version      2026.05.13.9
 // @description  ChatGPT local conversation vault: auto/manual save, JSON/Markdown/HTML/ZIP export, import, project snapshots, search, and continuation context.
 // @author       CheeseTa
 // @match        https://chatgpt.com/*
@@ -363,6 +363,7 @@
       if (action === 'export-local-zip') await exportLocalVaultZip();
       if (action === 'import-files') state.ui.shadow.querySelector('[data-action="file-input"]')?.click();
       if (action === 'copy-context') await copyContinuationContext(actionEl.dataset.id);
+      if (action === 'copy-full') await copyFullConversation(actionEl.dataset.id);
       if (action === 'download-json') await downloadStoredConversation(actionEl.dataset.id, 'json');
       if (action === 'download-md') await downloadStoredConversation(actionEl.dataset.id, 'md');
       if (action === 'download-html') await downloadStoredConversation(actionEl.dataset.id, 'html');
@@ -438,6 +439,7 @@
           <div class="card-meta">${escapeHtml(meta)}</div>
           <div class="actions">
             <button class="mini" data-action="copy-context" data-id="${escapeHtml(item.id)}" type="button">复制续聊</button>
+            <button class="mini" data-action="copy-full" data-id="${escapeHtml(item.id)}" type="button">复制全文</button>
             <button class="mini" data-action="download-json" data-id="${escapeHtml(item.id)}" type="button">JSON</button>
             <button class="mini" data-action="download-md" data-id="${escapeHtml(item.id)}" type="button">MD</button>
             <button class="mini" data-action="download-html" data-id="${escapeHtml(item.id)}" type="button">HTML</button>
@@ -1088,9 +1090,7 @@
   async function copyContinuationContext(id) {
     const item = await dbGet('conversations', id);
     if (!item) throw new Error('未找到本地记录');
-    const maxChars = 14000;
-    const md = conversationToMarkdown(item);
-    const clipped = md.length > maxChars ? `${md.slice(0, maxChars)}\n\n[内容过长，已截断。]` : md;
+    const clipped = buildContinuationMarkdown(item, 22000);
     const prompt = [
       '以下是我之前保存的一段 ChatGPT 历史对话。请先理解上下文，然后从最后的问题继续帮助我。',
       '',
@@ -1099,7 +1099,54 @@
       '请基于以上历史上下文继续回答。',
     ].join('\n');
     await navigator.clipboard.writeText(prompt);
-    setStatus('已复制续聊上下文到剪贴板');
+    setStatus('已复制续聊上下文到剪贴板：优先保留最近消息');
+  }
+
+  async function copyFullConversation(id) {
+    const item = await dbGet('conversations', id);
+    if (!item) throw new Error('未找到本地记录');
+    await navigator.clipboard.writeText(conversationToMarkdown(item));
+    setStatus('已复制完整对话到剪贴板');
+  }
+
+  function buildContinuationMarkdown(item, maxChars) {
+    const messages = item.messages || [];
+    const header = [
+      `# ${item.title || 'Untitled Conversation'}`,
+      '',
+      `**Conversation ID:** \`${item.id || 'Unknown'}\``,
+      item.projectTitle ? `**Project:** ${item.projectTitle}` : '',
+      `**Status:** ${item.status || 'unknown'}`,
+      item.updatedAt ? `**Updated:** ${formatTime(item.updatedAt)}` : '',
+      '',
+      '---',
+      '',
+    ].filter(line => line !== '').join('\n');
+
+    const full = conversationToMarkdown(item);
+    if (full.length <= maxChars) return full;
+
+    const selected = [];
+    let used = header.length + 160;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const block = messageToMarkdownBlock(messages[i]);
+      if (selected.length && used + block.length > maxChars) break;
+      selected.unshift(block);
+      used += block.length;
+    }
+
+    return [
+      header,
+      '[续聊上下文已自动精简：保留对话元信息和最近消息。需要完整内容请点击“复制全文”或导出 Markdown。]',
+      '',
+      selected.join('\n---\n\n'),
+    ].join('\n');
+  }
+
+  function messageToMarkdownBlock(msg) {
+    const role = formatRole(msg.role);
+    const time = msg.createdAt ? ` (${formatTime(msg.createdAt)})` : '';
+    return `## ${role}${time}\n\n${msg.content || ''}\n\n`;
   }
 
   /*************************************************************************
