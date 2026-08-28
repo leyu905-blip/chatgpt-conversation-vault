@@ -8,6 +8,9 @@
 - 手动保存当前对话到 Tampermonkey 脚本存储
 - 从 ChatGPT 后端接口备份根目录对话、归档对话、项目内对话
 - 导出 JSON / Markdown / HTML / ZIP
+- 默认小体积导出：批量记录集中写入一份 `vault/conversations.json`
+- ZIP 支持浏览器原生压缩，文件体积更小；不支持时自动回退普通 ZIP
+- 大文件下载优先使用 `GM_download`，避免 Blob URL 过早释放导致下载失败
 - 导入 JSON / Markdown / HTML / ZIP
 - 本地历史搜索
 - 本地历史一键清空
@@ -45,6 +48,8 @@
 
 项目内对话会按 `projects/项目名/` 写入 ZIP。归档对话会保留 `status: archived` 标记。
 
+新版默认开启“小体积”模式：批量导出时主要写入一份 `vault/conversations.json`，默认不重复生成 Markdown、HTML 和原始 raw JSON，因此体积会比旧版小很多。需要离线阅读时，可以在面板里手动开启 MD 或 HTML。
+
 ### 导入
 
 支持导入：
@@ -60,7 +65,7 @@ JSON 会尽量还原成结构化对话。Markdown 和 HTML 会作为文档型档
 
 这个脚本不会把历史对话写回 OpenAI 官方服务器，也不会把导入文件还原到 ChatGPT 左侧历史栏。
 
-“导入”的含义是：导入到浏览器本地 IndexedDB 档案库。真正跨账号继续使用时，推荐使用“复制续聊”生成上下文，然后粘贴到当前账号的新对话里。
+“导入”的含义是：导入到 Tampermonkey 脚本本地档案库。真正跨账号继续使用时，推荐使用“复制续聊”生成上下文，然后粘贴到当前账号的新对话里。
 
 ## 项目和文件处理
 

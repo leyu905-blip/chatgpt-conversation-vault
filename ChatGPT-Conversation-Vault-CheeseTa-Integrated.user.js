@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Vault - CheeseTa Integrated
 // @namespace    https://chatgpt.com/
-// @version      2026.05.13.10
+// @version      2026.08.28.1
 // @description  ChatGPT local conversation vault: auto/manual save, JSON/Markdown/HTML/ZIP export, import, project snapshots, search, and continuation context.
 // @author       CheeseTa
 // @match        https://chatgpt.com/*
@@ -10,6 +10,7 @@
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_listValues
+// @grant        GM_download
 // @license      MIT
 // @run-at       document-start
 // ==/UserScript==
@@ -20,7 +21,7 @@
   const APP = {
     name: 'ChatGPT Conversation Vault - CheeseTa',
     author: 'CheeseTa',
-    updatedAt: '2026-05-13',
+    updatedAt: '2026-08-28',
     dbName: 'ct_chatgpt_conversation_vault',
     dbVersion: 1,
     storagePrefix: 'ctVault:',
@@ -34,6 +35,8 @@
     autoSaveDelay: 2600,
     routeCheckInterval: 1300,
     currentSaveMinInterval: 12000,
+    downloadUrlRevokeDelay: 30 * 60 * 1000,
+    nativeDownloadConfirmDelay: 1600,
   };
 
   const TXT = {
@@ -77,6 +80,10 @@
     accountLabel: '默认账号',
     remoteRootMode: 'recent',
     remoteRootLimit: 20,
+    compactExport: true,
+    exportMarkdown: false,
+    exportHtml: false,
+    exportRawJson: false,
   };
 
   const state = {
@@ -238,6 +245,7 @@
         .input, .select { width: 100% !important; min-height: 38px !important; border: 1px solid #d1d5db !important; border-radius: 8px !important; background: #fff !important; color: #111827 !important; padding: 8px 10px !important; font-size: 12px !important; outline: none !important; }
         .input:focus, .select:focus { border-color: #0f766e !important; box-shadow: 0 0 0 3px rgba(15,118,110,.12) !important; }
         .toggle-strip { display: grid !important; grid-template-columns: repeat(3, 1fr) !important; gap: 6px !important; }
+        .toggle-strip.export { grid-template-columns: repeat(4, 1fr) !important; margin-top: 7px !important; }
         .toggle { min-height: 34px !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; gap: 6px !important; color: #374151 !important; font-size: 12px !important; white-space: nowrap !important; border: 1px solid #e5e7eb !important; border-radius: 8px !important; background: #fff !important; padding: 0 8px !important; }
         .toggle input { accent-color: #0f766e !important; }
         .status { min-height: 20px !important; margin: 9px 0 0 !important; color: #475569 !important; font-size: 12px !important; line-height: 1.45 !important; padding: 8px 10px !important; border: 1px solid #e5e7eb !important; border-radius: 8px !important; background: #fff !important; }
@@ -294,6 +302,13 @@
               <label class="toggle"><input data-setting="includeProjects" type="checkbox"> ${TXT.includeProjects}</label>
               <label class="toggle"><input data-setting="includeArchived" type="checkbox"> ${TXT.includeArchived}</label>
             </div>
+            <div class="section-title" style="margin-top:10px!important">导出设置 <span>小体积默认开启</span></div>
+            <div class="toggle-strip export">
+              <label class="toggle"><input data-setting="compactExport" type="checkbox"> 小体积</label>
+              <label class="toggle"><input data-setting="exportMarkdown" type="checkbox"> MD</label>
+              <label class="toggle"><input data-setting="exportHtml" type="checkbox"> HTML</label>
+              <label class="toggle"><input data-setting="exportRawJson" type="checkbox"> 原始JSON</label>
+            </div>
           </div>
           <div class="surface">
             <div class="row">
@@ -346,6 +361,10 @@
     setInput(root, '[data-setting="accountLabel"]', state.settings.accountLabel);
     setInput(root, '[data-setting="remoteRootMode"]', state.settings.remoteRootMode);
     setInput(root, '[data-setting="remoteRootLimit"]', state.settings.remoteRootLimit);
+    setInput(root, '[data-setting="compactExport"]', state.settings.compactExport !== false);
+    setInput(root, '[data-setting="exportMarkdown"]', Boolean(state.settings.exportMarkdown));
+    setInput(root, '[data-setting="exportHtml"]', Boolean(state.settings.exportHtml));
+    setInput(root, '[data-setting="exportRawJson"]', Boolean(state.settings.exportRawJson));
   }
 
   function setInput(root, selector, value) {
@@ -955,11 +974,16 @@
   async function exportCurrentZip() {
     const stored = await saveCurrentConversation('manual-export');
     const zip = new SimpleZip();
-    addConversationToZip(zip, stored, 'current');
-    zip.file('manifest.json', JSON.stringify(buildZipManifest([stored], [], 'current'), null, 2));
+    const options = getExportOptions();
+    const exportRecord = compactConversationForExport(stored, options.includeRaw);
+    if (options.compact) zip.file('vault/conversations.json', JSON.stringify([exportRecord]));
+    else addConversationToZip(zip, stored, 'current', options);
+    zip.file('manifest.json', JSON.stringify(buildZipManifest([stored], [], 'current', options), null, 2));
     const filename = `chatgpt_vault_current_${safeFileName(stored.title)}_${dateStamp()}.zip`;
-    downloadFile(zip.generateBlob(), filename);
-    setStatus(`已导出当前对话：${filename}`);
+    const blob = await zip.generateBlob({ compress: true });
+    setStatus(`当前对话已打包：${formatBytes(blob.size)}，正在发起下载...`);
+    await downloadFile(blob, filename);
+    setStatus(`已发起当前对话下载：${filename}（${formatBytes(blob.size)}）`);
   }
 
   async function backupRemoteHistory() {
@@ -979,7 +1003,9 @@
     if (!metaList.length) throw new Error('未找到可备份的对话');
 
     const zip = new SimpleZip();
+    const options = getExportOptions();
     const storedList = [];
+    const compactRecords = [];
     for (let i = 0; i < metaList.length; i++) {
       const meta = metaList[i];
       setButtonState('loading', `${i + 1}/${metaList.length}`, 8 + Math.round(((i + 1) / metaList.length) * 82));
@@ -991,19 +1017,26 @@
       const stored = normalizeConversationForVault(raw, { ...meta, workspaceId });
       await upsertStoredConversation(stored);
       storedList.push(stored);
-      const folder = stored.projectId ? `projects/${safeFileName(stored.projectTitle || stored.projectId)}` : `root/${stored.status || 'active'}`;
-      addConversationToZip(zip, stored, folder);
+      if (options.compact) {
+        compactRecords.push(compactConversationForExport(stored, options.includeRaw));
+      } else {
+        const folder = stored.projectId ? `projects/${safeFileName(stored.projectTitle || stored.projectId)}` : `root/${stored.status || 'active'}`;
+        addConversationToZip(zip, stored, folder, options);
+      }
       await sleep(jitter());
     }
-    zip.file('manifest.json', JSON.stringify(buildZipManifest(storedList, projects, 'remote-backup'), null, 2));
-    zip.file('projects/project-index.json', JSON.stringify(projects, null, 2));
+    if (options.compact) zip.file('vault/conversations.json', JSON.stringify(compactRecords));
+    zip.file('manifest.json', JSON.stringify(buildZipManifest(storedList, projects, 'remote-backup', options), null, 2));
+    zip.file('projects/project-index.json', JSON.stringify(projects));
     if (errors.length) zip.file('export-errors.json', JSON.stringify(errors, null, 2));
     setButtonState('loading', '打包中', 94);
     const filename = `chatgpt_vault_${workspaceId ? `workspace_${safeFileName(workspaceId)}_` : 'personal_'}${dateStamp()}_${state.settings.remoteRootMode}_${includeProjects ? 'with_projects' : 'no_projects'}.zip`;
-    downloadFile(zip.generateBlob(), filename);
+    const blob = await zip.generateBlob({ compress: true });
+    setStatus(`官方历史已打包：${storedList.length}/${metaList.length} 条，${formatBytes(blob.size)}，正在发起下载...`);
+    await downloadFile(blob, filename);
     setButtonState('done', '完成', 100);
     resetButtonSoon();
-    setStatus(`备份完成：${storedList.length}/${metaList.length} 条对话${errors.length ? '，有错误报告' : ''}`);
+    setStatus(`已发起下载：${filename}（${formatBytes(blob.size)}）。备份完成：${storedList.length}/${metaList.length} 条对话${errors.length ? '，有错误报告' : ''}`);
     if (state.panelOpen) await renderHistoryList();
   }
 
@@ -1012,24 +1045,54 @@
     const projects = await dbGetAll('projects');
     if (!conversations.length) throw new Error('本地档案库为空');
     const zip = new SimpleZip();
-    conversations.forEach(item => {
-      const folder = item.projectId ? `projects/${safeFileName(item.projectTitle || item.projectId)}` : `root/${item.status || 'active'}`;
-      addConversationToZip(zip, item, folder);
-    });
-    zip.file('manifest.json', JSON.stringify(buildZipManifest(conversations, projects, 'local-vault'), null, 2));
-    zip.file('vault/conversations.json', JSON.stringify(conversations, null, 2));
-    zip.file('vault/projects.json', JSON.stringify(projects, null, 2));
+    const options = getExportOptions();
+    if (!options.compact) {
+      conversations.forEach(item => {
+        const folder = item.projectId ? `projects/${safeFileName(item.projectTitle || item.projectId)}` : `root/${item.status || 'active'}`;
+        addConversationToZip(zip, item, folder, options);
+      });
+    }
+    const exportConversations = conversations.map(item => compactConversationForExport(item, options.includeRaw));
+    zip.file('manifest.json', JSON.stringify(buildZipManifest(conversations, projects, 'local-vault', options), null, 2));
+    zip.file('vault/conversations.json', JSON.stringify(exportConversations));
+    zip.file('vault/projects.json', JSON.stringify(projects));
     zip.file('index.html', buildIndexHtml(conversations, projects));
     const filename = `chatgpt_vault_local_${dateStamp()}.zip`;
-    downloadFile(zip.generateBlob(), filename);
-    setStatus(`已导出本地档案库：${conversations.length} 条`);
+    const blob = await zip.generateBlob({ compress: true });
+    setStatus(`本地档案库已打包：${conversations.length} 条，${formatBytes(blob.size)}，正在发起下载...`);
+    await downloadFile(blob, filename);
+    setStatus(`已发起本地档案库下载：${filename}（${formatBytes(blob.size)}）`);
   }
 
-  function addConversationToZip(zip, stored, folder) {
+  function addConversationToZip(zip, stored, folder, options = getExportOptions()) {
     const filenameBase = `${safeFileName(stored.title)}_${safeFileName(stored.id)}_${compactStamp(stored.createdAt || stored.savedAt)}`;
-    zip.file(`${folder}/${filenameBase}.json`, JSON.stringify(stored, null, 2));
-    zip.file(`${folder}/${filenameBase}.md`, conversationToMarkdown(stored));
-    zip.file(`${folder}/${filenameBase}.html`, conversationToHtml(stored));
+    zip.file(`${folder}/${filenameBase}.json`, JSON.stringify(compactConversationForExport(stored, options.includeRaw)));
+    if (options.markdown) zip.file(`${folder}/${filenameBase}.md`, conversationToMarkdown(stored));
+    if (options.html) zip.file(`${folder}/${filenameBase}.html`, conversationToHtml(stored));
+  }
+
+  function getExportOptions() {
+    return {
+      compact: state.settings.compactExport !== false,
+      markdown: Boolean(state.settings.exportMarkdown),
+      html: Boolean(state.settings.exportHtml),
+      includeRaw: Boolean(state.settings.exportRawJson),
+    };
+  }
+
+  function compactConversationForExport(stored, includeRaw) {
+    if (includeRaw) return stored;
+    const compact = { ...stored };
+    delete compact.raw;
+    delete compact.rawHtml;
+    delete compact.projectMetadata;
+    compact.files = (compact.files || []).map(file => {
+      const item = { ...file };
+      delete item.metadata;
+      return item;
+    });
+    compact.metadata = { ...(compact.metadata || {}), rawOmitted: true };
+    return compact;
   }
 
   async function downloadStoredConversation(id, format) {
@@ -1177,14 +1240,15 @@
 
   async function importZipFile(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const entries = readStoredZip(bytes);
+    const entries = await readStoredZip(bytes);
     let count = 0;
+    const bundledJson = entries.filter(entry => /(^|\/)vault\/conversations\.json$/i.test(entry.path));
     const importableJson = entries.filter(entry =>
       /\.json$/i.test(entry.path) &&
       !/(^|\/)(manifest|project-index|export-errors|projects|conversations)\.json$/i.test(entry.path)
     );
     const importableFallback = entries.filter(entry => /\.(md|markdown|html?)$/i.test(entry.path));
-    const targets = importableJson.length ? importableJson : importableFallback;
+    const targets = bundledJson.length ? bundledJson : (importableJson.length ? importableJson : importableFallback);
     for (const entry of targets) {
       if (/\.json$/i.test(entry.path)) {
         const text = new TextDecoder().decode(entry.bytes);
@@ -1508,7 +1572,7 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
     return html;
   }
 
-  function buildZipManifest(conversations, projects, kind) {
+  function buildZipManifest(conversations, projects, kind, options = getExportOptions()) {
     return {
       schemaVersion: '1.0',
       kind,
@@ -1520,6 +1584,13 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
         includeProjects: state.settings.includeProjects,
         includeArchived: state.settings.includeArchived,
         accountLabel: state.settings.accountLabel,
+        export: {
+          compact: options.compact,
+          markdown: options.markdown,
+          html: options.html,
+          rawJson: options.includeRaw,
+          zipCompression: typeof CompressionStream === 'function',
+        },
       },
       counts: {
         conversations: conversations.length,
@@ -1600,39 +1671,52 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
       const bytes = content instanceof Uint8Array ? content : this.encoder.encode(String(content == null ? '' : content));
       this.files.push({ path: cleanPath, bytes, crc: crc32(bytes) });
     }
-    generateBlob() {
+    async generateBlob(options = {}) {
       const parts = [];
       const central = [];
       let offset = 0;
       const { time, date } = dosDateTime(new Date());
-      this.files.forEach(file => {
+      const compress = options.compress !== false && typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+      for (const file of this.files) {
         const name = this.encoder.encode(file.path);
+        let payload = file.bytes;
+        let method = 0;
+        if (compress && file.bytes.length > 512) {
+          try {
+            payload = await deflateRaw(file.bytes);
+            method = 8;
+          } catch (error) {
+            console.warn(`[${APP.name}] ZIP compression fallback`, file.path, error);
+            payload = file.bytes;
+            method = 0;
+          }
+        }
         const local = new Uint8Array(30 + name.length);
         const view = new DataView(local.buffer);
         writeU32(view, 0, 0x04034b50);
         writeU16(view, 4, 20);
         writeU16(view, 6, 0x0800);
-        writeU16(view, 8, 0);
+        writeU16(view, 8, method);
         writeU16(view, 10, time);
         writeU16(view, 12, date);
         writeU32(view, 14, file.crc);
-        writeU32(view, 18, file.bytes.length);
+        writeU32(view, 18, payload.length);
         writeU32(view, 22, file.bytes.length);
         writeU16(view, 26, name.length);
         writeU16(view, 28, 0);
         local.set(name, 30);
-        parts.push(local, file.bytes);
+        parts.push(local, payload);
         const cd = new Uint8Array(46 + name.length);
         const cdv = new DataView(cd.buffer);
         writeU32(cdv, 0, 0x02014b50);
         writeU16(cdv, 4, 20);
         writeU16(cdv, 6, 20);
         writeU16(cdv, 8, 0x0800);
-        writeU16(cdv, 10, 0);
+        writeU16(cdv, 10, method);
         writeU16(cdv, 12, time);
         writeU16(cdv, 14, date);
         writeU32(cdv, 16, file.crc);
-        writeU32(cdv, 20, file.bytes.length);
+        writeU32(cdv, 20, payload.length);
         writeU32(cdv, 24, file.bytes.length);
         writeU16(cdv, 28, name.length);
         writeU16(cdv, 30, 0);
@@ -1643,8 +1727,8 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
         writeU32(cdv, 42, offset);
         cd.set(name, 46);
         central.push(cd);
-        offset += local.length + file.bytes.length;
-      });
+        offset += local.length + payload.length;
+      }
       const centralOffset = offset;
       let centralSize = 0;
       central.forEach(item => {
@@ -1666,7 +1750,7 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
     }
   }
 
-  function readStoredZip(bytes) {
+  async function readStoredZip(bytes) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let eocd = -1;
     for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i--) {
@@ -1690,17 +1774,29 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
       const commentLen = view.getUint16(offset + 32, true);
       const localOffset = view.getUint32(offset + 42, true);
       const path = decoder.decode(bytes.slice(offset + 46, offset + 46 + nameLen));
-      if (method !== 0) {
-        offset += 46 + nameLen + extraLen + commentLen;
-        continue;
-      }
       const localNameLen = view.getUint16(localOffset + 26, true);
       const localExtraLen = view.getUint16(localOffset + 28, true);
       const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-      entries.push({ path, bytes: bytes.slice(dataStart, dataStart + compressedSize) });
+      const payload = bytes.slice(dataStart, dataStart + compressedSize);
+      if (method === 0) entries.push({ path, bytes: payload });
+      else if (method === 8) entries.push({ path, bytes: await inflateRaw(payload) });
       offset += 46 + nameLen + extraLen + commentLen;
     }
     return entries;
+  }
+
+  async function deflateRaw(bytes) {
+    return streamBytes(bytes, new CompressionStream('deflate-raw'));
+  }
+
+  async function inflateRaw(bytes) {
+    if (typeof DecompressionStream !== 'function') throw new Error('当前浏览器不支持解压压缩 ZIP');
+    return streamBytes(bytes, new DecompressionStream('deflate-raw'));
+  }
+
+  async function streamBytes(bytes, stream) {
+    const response = new Response(new Blob([bytes]).stream().pipeThrough(stream));
+    return new Uint8Array(await response.arrayBuffer());
   }
 
   const CRC_TABLE = (() => {
@@ -1871,16 +1967,90 @@ header{display:flex;gap:8px;margin-bottom:12px}header span{margin-left:auto;colo
   }
 
   function downloadTextFile(filename, content, mime) {
-    downloadFile(new Blob([content], { type: mime || 'text/plain;charset=utf-8' }), filename);
+    return downloadFile(new Blob([content], { type: mime || 'text/plain;charset=utf-8' }), filename);
   }
 
-  function downloadFile(blob, filename) {
+  async function downloadFile(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    let scheduledCleanup = false;
+    try {
+      if (typeof GM_download === 'function') {
+        try {
+          await downloadWithTampermonkey(url, filename);
+          scheduledCleanup = true;
+          scheduleObjectUrlCleanup(url);
+          return;
+        } catch (error) {
+          console.warn(`[${APP.name}] GM_download failed, falling back to anchor download`, error);
+        }
+      }
+      await downloadWithAnchor(url, filename);
+      scheduledCleanup = true;
+      scheduleObjectUrlCleanup(url);
+    } catch (error) {
+      if (!scheduledCleanup) URL.revokeObjectURL(url);
+      throw error;
+    }
+  }
+
+  function downloadWithTampermonkey(url, filename) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      const timer = setTimeout(() => settle(resolve), APP.nativeDownloadConfirmDelay);
+      try {
+        GM_download({
+          url,
+          name: filename,
+          saveAs: false,
+          onload: () => settle(resolve),
+          ontimeout: details => settle(reject, new Error(`下载超时：${formatDownloadError(details)}`)),
+          onerror: details => settle(reject, new Error(`下载失败：${formatDownloadError(details)}`)),
+        });
+      } catch (error) {
+        settle(reject, error);
+      }
+    });
+  }
+
+  function downloadWithAnchor(url, filename) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
     document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return new Promise(resolve => {
+      setTimeout(() => {
+        a.click();
+        setTimeout(() => {
+          a.remove();
+          resolve();
+        }, APP.nativeDownloadConfirmDelay);
+      }, 0);
+    });
+  }
+
+  function scheduleObjectUrlCleanup(url) {
+    setTimeout(() => URL.revokeObjectURL(url), APP.downloadUrlRevokeDelay);
+  }
+
+  function formatDownloadError(details) {
+    if (!details) return 'unknown';
+    if (typeof details === 'string') return details;
+    return details.error || details.details || details.message || JSON.stringify(details);
+  }
+
+  function formatBytes(bytes) {
+    const size = Number(bytes) || 0;
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+    if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`;
+    return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`;
   }
 })();
